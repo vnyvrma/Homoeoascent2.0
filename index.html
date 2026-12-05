@@ -526,7 +526,6 @@
                 </div>
               </div>
 
-              <div id="downloadHelp" class="text-xs text-amber-200 space-y-2" role="status" aria-live="polite"></div>
               <!-- Post on LinkedIn & Post on Instagram -->
               <div class="grid grid-cols-2 gap-3">
                 <button
@@ -921,9 +920,9 @@
      * 3. Click Deploy -> New deployment -> Type: Web app ->
      *    Execute as: Me -> Who has access: Anyone -> Deploy.
      * ======================================================================== */
-    const DRIVE_CONFIG = { webAppUrl: "https://script.google.com/macros/s/AKfycbzjErLpUYfLGIVnIprzTkE3gdKB0t9cVzJ5hqM2MbPR74E03pMEQxaODH6tQ6iFUIab_g/exec" };
-    let pendingClaim = null;
-    let claimBusy = false;
+    const DRIVE_CONFIG = {
+  webAppUrl: "https://script.google.com/macros/s/AKfycbzjErLpUYfLGIVnIprzTkE3gdKB0t9cVzJ5hqM2MbPR74E03pMEQxaODH6tQ6iFUIab_g/exec"
+};
 
     // Allowed Participant Categories (strictly Student, Intern, Practitioner)
     const ALLOWED_CATEGORIES = ["Student", "Intern", "Practitioner"];
@@ -1111,9 +1110,6 @@
       if (!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec$/.test(url) || url.includes('YOUR_DEPLOYMENT_ID')) throw new Error('Certificate service is not configured.');
       const key = JSON.stringify([state.fullName.trim(),state.email.trim().toLowerCase(),state.category,state.nameStyle]);
       if (!pendingClaim || pendingClaim.key !== key) {
-        const template = document.getElementById('certTemplateBaseImg');
-        if (template && template.decode) await template.decode();
-        if (!template || !template.naturalWidth) throw new Error('Certificate template failed to load. Please reload the page.');
         if (document.fonts) await document.fonts.ready;
         renderCertificateCanvas();
         const pdf = buildCertificatePdfInstance(true);
@@ -1172,44 +1168,31 @@
       document.body.removeChild(temp);
     }
 
-    let downloadFiles = null;
-    function prepareDownloads() {
-      if (downloadFiles) return;
-      const canvas = document.getElementById('certificateCanvas');
-      const png = canvas.toDataURL('image/png');
-      const bytes = Uint8Array.from(atob(png.split(',')[1]), c => c.charCodeAt(0));
-      const pdfBytes = Uint8Array.from(atob(pendingClaim.payload.pdfBase64), c => c.charCodeAt(0));
-      downloadFiles = {
-        png: URL.createObjectURL(new Blob([bytes], {type:'image/png'})),
-        pdf: URL.createObjectURL(new Blob([pdfBytes], {type:'application/pdf'}))
-      };
+    function downloadCertificatePng() {
+      renderCertificateCanvas();
+      const canvas = document.getElementById("certificateCanvas");
+      if (!canvas) return;
+      const dataUrl = canvas.toDataURL("image/png", 1.0);
+      const link = document.createElement("a");
+      link.download = getCleanFileName("png");
+      link.href = dataUrl;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      showToast(`Downloaded ${getCleanFileName("png")}`);
     }
-    function saveCertificate(ext) {
-      const help = document.getElementById('downloadHelp');
-      try {
-        if (!state.isLockedIn) throw new Error('Please complete your certificate claim first.');
-        prepareDownloads();
-        help.replaceChildren();
-        const link = document.createElement('a');
-        link.href = downloadFiles[ext];
-        link.download = getCleanFileName(ext);
-        link.textContent = 'Tap here if the download did not start';
-        link.className = 'underline block';
-        const preview = document.createElement('a');
-        preview.href = downloadFiles[ext];
-        preview.target = '_blank';
-        preview.rel = 'noopener';
-        preview.className = 'underline block';
-        preview.textContent = 'Open certificate in a new tab to save manually';
-        help.append(link, preview);
-        link.click();
-        showToast('Download requested. Use the links below if needed.');
-      } catch (err) {
-        help.textContent = 'Download failed: ' + (err.message || 'Unknown error') + '. Please contact the organizer.';
+
+    function downloadCertificatePdf() {
+      renderCertificateCanvas();
+      const pdf = buildCertificatePdfInstance(false);
+      if (!pdf) {
+        downloadCertificatePng();
+        return;
       }
+      const fileName = getCleanFileName("pdf");
+      pdf.save(fileName);
+      showToast(`Downloaded ${fileName}`);
     }
-    function downloadCertificatePng() { saveCertificate('png'); }
-    function downloadCertificatePdf() { saveCertificate('pdf'); }
 
     async function shareCertificateToAnyApp() {
       renderCertificateCanvas();
@@ -1288,7 +1271,7 @@
       claimBusy=true;btn.disabled=true;msg.classList.add('hidden');
       const panel=document.getElementById('step1Container');panel.inert=true;
       const old=btn.innerHTML;btn.textContent='Saving certificate… Please wait';
-      try {const result=await uploadCertificatePdfToDrive();state.certificateId=result.certificateId;completeLockInTransition();try {prepareDownloads();} catch(e) {document.getElementById('downloadHelp').textContent='Download preparation failed: '+e.message;}showToast('Certificate saved successfully.');}
+      try {const result=await uploadCertificatePdfToDrive();state.certificateId=result.certificateId;completeLockInTransition();showToast('Certificate saved successfully.');}
       catch(err){msg.textContent=err.message || 'Connection failed. Please retry without changing details.';msg.classList.remove('hidden');}
       finally{claimBusy=false;panel.inert=false;btn.disabled=false;btn.innerHTML=old;}
     }

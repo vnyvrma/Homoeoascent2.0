@@ -471,7 +471,7 @@
                 >
                   Lock it in
                 </button>
-                <p id="formValidationMsg" class="text-xs text-amber-300 hidden"></p>
+                <p id="formValidationMsg" role="status" aria-live="polite" class="text-xs text-amber-300 hidden"></p>
                 <p class="text-[11px] sm:text-xs text-purple-200/70 leading-relaxed">
                   Double-check the spelling. This is the name people will see when you post it.
                 </p>
@@ -526,6 +526,7 @@
                 </div>
               </div>
 
+              <div id="downloadHelp" class="text-xs text-amber-200 space-y-2" role="status" aria-live="polite"></div>
               <!-- Post on LinkedIn & Post on Instagram -->
               <div class="grid grid-cols-2 gap-3">
                 <button
@@ -920,9 +921,9 @@
      * 3. Click Deploy -> New deployment -> Type: Web app ->
      *    Execute as: Me -> Who has access: Anyone -> Deploy.
      * ======================================================================== */
-    const DRIVE_CONFIG = {
-  webAppUrl: "https://script.google.com/macros/s/AKfycbzjErLpUYfLGIVnIprzTkE3gdKB0t9cVzJ5hqM2MbPR74E03pMEQxaODH6tQ6iFUIab_g/exec"
-};
+    const DRIVE_CONFIG = { webAppUrl: "https://script.google.com/macros/s/AKfycbzjErLpUYfLGIVnIprzTkE3gdKB0t9cVzJ5hqM2MbPR74E03pMEQxaODH6tQ6iFUIab_g/exec" };
+    let pendingClaim = null;
+    let claimBusy = false;
 
     // Allowed Participant Categories (strictly Student, Intern, Practitioner)
     const ALLOWED_CATEGORIES = ["Student", "Intern", "Practitioner"];
@@ -1110,14 +1111,27 @@
       if (!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec$/.test(url) || url.includes('YOUR_DEPLOYMENT_ID')) throw new Error('Certificate service is not configured.');
       const key = JSON.stringify([state.fullName.trim(),state.email.trim().toLowerCase(),state.category,state.nameStyle]);
       if (!pendingClaim || pendingClaim.key !== key) {
-        if (document.fonts) await document.fonts.ready;
+        const template = document.getElementById('certTemplateBaseImg');
+        if (template && template.decode) await Promise.race([template.decode(), new Promise((_,reject)=>setTimeout(()=>reject(new Error("Certificate template loading timed out. Reload the page.")),10000))]);
+        if (!template || !template.naturalWidth) throw new Error('Certificate template failed to load. Please reload the page.');
+        if (document.fonts) await Promise.race([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 2500))]);
         renderCertificateCanvas();
         const pdf = buildCertificatePdfInstance(true);
         if (!pdf) throw new Error('Unable to generate PDF.');
-        pendingClaim = {key, payload: {fullName:state.fullName.trim(),email:state.email.trim().toLowerCase(),category:state.category,requestId:crypto.randomUUID(),pdfBase64:arrayBufferToBase64(pdf.output('arraybuffer'))}};
+        pendingClaim = {key, payload: {fullName:state.fullName.trim(),email:state.email.trim().toLowerCase(),category:state.category,requestId:(crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,"0")).join("").replace(/^(........)(....)(....)(....)(............)$/, "$1-$2-$3-$4-$5")),pdfBase64:arrayBufferToBase64(pdf.output('arraybuffer'))}};
       }
-      const response = await fetch(url,{method:'POST',redirect:'follow',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(pendingClaim.payload)});
-      const result = await response.json();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 60000);
+      let result;
+      try {
+        const response = await fetch(url,{method:'POST',redirect:'follow',credentials:'omit',signal:controller.signal,headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(pendingClaim.payload)});
+        if (!response.ok) throw new Error('Server returned HTTP '+response.status+'. Check Apps Script deployment.');
+        try { result = await response.json(); } catch (_) { throw new Error('Backend did not return JSON. Check deployment access is Anyone and URL ends in /exec.'); }
+      } catch (err) {
+        if (err.name === 'AbortError') throw new Error('Server timed out. Retry without changing details.');
+        if (err instanceof TypeError) throw new Error('Cannot reach Apps Script. Check internet, deployment access (Anyone), and try again.');
+        throw err;
+      } finally { clearTimeout(timer); }
       if(result.status !== 'ok') throw new Error(result.message || 'Claim failed.');
       return result;
     }
@@ -1168,31 +1182,44 @@
       document.body.removeChild(temp);
     }
 
-    function downloadCertificatePng() {
-      renderCertificateCanvas();
-      const canvas = document.getElementById("certificateCanvas");
-      if (!canvas) return;
-      const dataUrl = canvas.toDataURL("image/png", 1.0);
-      const link = document.createElement("a");
-      link.download = getCleanFileName("png");
-      link.href = dataUrl;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      showToast(`Downloaded ${getCleanFileName("png")}`);
+    let downloadFiles = null;
+    function prepareDownloads() {
+      if (downloadFiles) return;
+      const canvas = document.getElementById('certificateCanvas');
+      const png = canvas.toDataURL('image/png');
+      const bytes = Uint8Array.from(atob(png.split(',')[1]), c => c.charCodeAt(0));
+      const pdfBytes = Uint8Array.from(atob(pendingClaim.payload.pdfBase64), c => c.charCodeAt(0));
+      downloadFiles = {
+        png: URL.createObjectURL(new Blob([bytes], {type:'image/png'})),
+        pdf: URL.createObjectURL(new Blob([pdfBytes], {type:'application/pdf'}))
+      };
     }
-
-    function downloadCertificatePdf() {
-      renderCertificateCanvas();
-      const pdf = buildCertificatePdfInstance(false);
-      if (!pdf) {
-        downloadCertificatePng();
-        return;
+    function saveCertificate(ext) {
+      const help = document.getElementById('downloadHelp');
+      try {
+        if (!state.isLockedIn) throw new Error('Please complete your certificate claim first.');
+        prepareDownloads();
+        help.replaceChildren();
+        const link = document.createElement('a');
+        link.href = downloadFiles[ext];
+        link.download = getCleanFileName(ext);
+        link.textContent = 'Tap here if the download did not start';
+        link.className = 'underline block';
+        const preview = document.createElement('a');
+        preview.href = downloadFiles[ext];
+        preview.target = '_blank';
+        preview.rel = 'noopener';
+        preview.className = 'underline block';
+        preview.textContent = 'Open certificate in a new tab to save manually';
+        help.append(link, preview);
+        link.click();
+        showToast('Download requested. Use the links below if needed.');
+      } catch (err) {
+        help.textContent = 'Download failed: ' + (err.message || 'Unknown error') + '. Please contact the organizer.';
       }
-      const fileName = getCleanFileName("pdf");
-      pdf.save(fileName);
-      showToast(`Downloaded ${fileName}`);
     }
+    function downloadCertificatePng() { saveCertificate('png'); }
+    function downloadCertificatePdf() { saveCertificate('pdf'); }
 
     async function shareCertificateToAnyApp() {
       renderCertificateCanvas();
@@ -1266,14 +1293,16 @@
       if(claimBusy || state.isLockedIn) return;
       const msg = document.getElementById('formValidationMsg');
       const btn = document.getElementById('lockItInBtn');
+      state.fullName = document.getElementById('fullNameInput').value; state.email = document.getElementById('emailInput').value;
       const name = state.fullName.trim(), email = state.email.trim();
       if(!name || name.length>100 || email.length>254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {msg.textContent='Enter a valid name and email address.';msg.classList.remove('hidden');return;}
-      claimBusy=true;btn.disabled=true;msg.classList.add('hidden');
-      const panel=document.getElementById('step1Container');panel.inert=true;
+      claimBusy=true;btn.disabled=true;msg.textContent='Generating and saving certificate…';msg.classList.remove('hidden');
+      const panel=document.getElementById('step1Container');panel.querySelectorAll('input, button').forEach(el => el.disabled=true);
       const old=btn.innerHTML;btn.textContent='Saving certificate… Please wait';
-      try {const result=await uploadCertificatePdfToDrive();state.certificateId=result.certificateId;completeLockInTransition();showToast('Certificate saved successfully.');}
+      await new Promise(resolve => setTimeout(resolve, 50));
+      try {const result=await uploadCertificatePdfToDrive();state.certificateId=result.certificateId;completeLockInTransition();try {prepareDownloads();} catch(e) {document.getElementById('downloadHelp').textContent='Download preparation failed: '+e.message;}showToast('Certificate saved successfully.');}
       catch(err){msg.textContent=err.message || 'Connection failed. Please retry without changing details.';msg.classList.remove('hidden');}
-      finally{claimBusy=false;panel.inert=false;btn.disabled=false;btn.innerHTML=old;}
+      finally{claimBusy=false;panel.querySelectorAll('input, button').forEach(el => el.disabled=false);btn.disabled=false;btn.innerHTML=old;}
     }
 
     function completeLockInTransition() {
@@ -1309,6 +1338,7 @@
     // 7. Wire All Event Listeners on DOM Ready
     // ------------------------------------------------------------------------
     window.addEventListener("DOMContentLoaded", () => {
+      document.getElementById("lockItInBtn").addEventListener("click", triggerLockItInFlow);
       const baseImg = document.getElementById("certTemplateBaseImg");
       if (baseImg) {
         if (baseImg.complete) {
@@ -1405,7 +1435,7 @@
       });
 
       // Lock it in button
-      lockBtn.addEventListener("click", triggerLockItInFlow);
+
 
       // Step 3 Download Buttons (Primary + PNG + PDF)
       document.getElementById("downloadCertPrimaryBtn").addEventListener("click", downloadCertificatePng);

@@ -1291,16 +1291,13 @@
       }
     }
 
-    async function recoveryRequest(action, code) {
-      const response=await fetch(DRIVE_CONFIG.webAppUrl,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action,email:state.email.trim().toLowerCase(),code})});
+    async function recoveryRequest(action) {
+      const response=await fetch(DRIVE_CONFIG.webAppUrl,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action,email:state.email.trim().toLowerCase(),category:state.category})});
       if(!response.ok) throw new Error('Certificate service unavailable.');
       const result=await response.json();if(result.status==='error')throw new Error(result.message);return result;
     }
     async function recoverExisting() {
-      const result=await recoveryRequest('sendCode');if(result.status!=='sent')throw new Error('Recovery backend needs updating.');
-      const code=window.prompt('A recovery code was sent to your registered email. Enter the six-digit code:');
-      if(code===null) return;
-      const data=await recoveryRequest('recover',code.trim());if(data.status!=='recovered')throw new Error('Recovery failed.');
+      const data=await recoveryRequest('recover');if(data.status!=='recovered')throw new Error('Recovery failed.');
       const bytes=Uint8Array.from(atob(data.pdfBase64),c=>c.charCodeAt(0));
       const lib=await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.mjs');
       lib.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.mjs';

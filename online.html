@@ -1306,7 +1306,7 @@
       const old=btn.innerHTML;btn.textContent='Saving certificate… Please wait';
       await new Promise(resolve => setTimeout(resolve, 50));
       try {const result=await uploadCertificatePdfToDrive();state.certificateId=result.certificateId;completeLockInTransition();try {prepareDownloads();} catch(e) {document.getElementById('downloadHelp').textContent='Download preparation failed: '+e.message;}showToast('Certificate saved successfully.');}
-      catch(err){msg.textContent=err.message || 'Connection failed. Please retry without changing details.';msg.classList.remove('hidden'); if(err.message && /feedback/i.test(err.message)) {document.getElementById('feedbackStatus').textContent=err.message;document.getElementById('feedbackGate').showModal();}}
+      catch(err){msg.textContent=err.message || 'Connection failed. Please retry without changing details.';msg.classList.remove('hidden');}
       finally{claimBusy=false;panel.querySelectorAll('input, button').forEach(el => el.disabled=false);btn.disabled=false;btn.innerHTML=old;}
     }
 
@@ -1346,26 +1346,10 @@
       document.getElementById("lockItInBtn").addEventListener("click", () => triggerLockItInFlow());
       const gate = document.getElementById('feedbackGate');
       document.getElementById('feedbackBack').onclick = () => gate.close();
-      document.getElementById('feedbackContinue').onclick = async () => {
-        const button=document.getElementById('feedbackContinue'), status=document.getElementById('feedbackStatus'), back=document.getElementById('feedbackBack');
-        if(button.disabled || claimBusy) return;
-        button.disabled=true; back.disabled=true; status.textContent='Checking your feedback response…';
-        const email=document.getElementById('emailInput').value.trim().toLowerCase();
-        try {
-          for(let attempt=0;attempt<4;attempt++) {
-            const controller=new AbortController(); const timer=setTimeout(()=>controller.abort(),25000);
-            let result;
-            try {
-              const response=await fetch(DRIVE_CONFIG.webAppUrl,{method:'POST',redirect:'follow',credentials:'omit',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'verifyFeedback',email}),signal:controller.signal});
-              if(!response.ok) throw new Error('Backend HTTP '+response.status);
-              result=await response.json();
-            } finally {clearTimeout(timer);}
-            if(result.status==='ok'){status.textContent='Feedback verified. Generating certificate…';gate.close();await triggerLockItInFlow(true);return;}
-            if(!String(result.message).includes('submission not found') || attempt===3) throw new Error(result.message||'Verification failed.');
-            status.textContent='Waiting for Google Sheets to receive your response…';await new Promise(r=>setTimeout(r,3000));
-          }
-        } catch(e){status.textContent=(e.name==='AbortError'?'Verification timed out. Please retry.':e.message)+' Check that the feedback email matches your claim email. If the backend reports invalid participant details, deploy the updated Apps Script version.';}
-        finally{button.disabled=false;back.disabled=false;}
+      document.getElementById('feedbackContinue').onclick = () => {
+        if(claimBusy) return;
+        gate.close();
+        triggerLockItInFlow(true);
       };
       const baseImg = document.getElementById("certTemplateBaseImg");
       if (baseImg) {
@@ -1582,8 +1566,8 @@
     });
   </script>
 <dialog id="feedbackGate" style="width:min(94vw,540px);max-height:90vh;overflow:auto;background:#1c0c33;color:white;border:1px solid #f59e0b;border-radius:20px;padding:24px;box-shadow:0 0 0 100vmax #140824dd">
-<h2 style="font-size:24px;font-weight:800;color:#fde68a">Mandatory Seminar Feedback</h2><p style="margin:14px 0">Complete and submit the feedback form using the same email address as your certificate claim. The form opens in a new tab. Return here after submitting.</p><p id="feedbackEmail" style="overflow-wrap:anywhere;color:#fde68a;margin:12px 0"></p>
+<h2 style="font-size:24px;font-weight:800;color:#fde68a">Seminar Feedback</h2><p style="margin:14px 0">Please share your seminar feedback. The form opens in a new tab. Return here and continue to your certificate.</p><p id="feedbackEmail" style="overflow-wrap:anywhere;color:#fde68a;margin:12px 0"></p>
 <a href="https://docs.google.com/forms/d/e/1FAIpQLSc8GtU9wZztBSDp_zX3Br_qNIOAy4JUlbSfN_AhthQBDFS-3w/viewform?usp=header" target="_blank" rel="noopener noreferrer" class="btn-primary-3d" style="display:block;text-align:center;padding:14px;border-radius:12px;font-weight:bold">Open Feedback Form</a>
-<button id="feedbackContinue" type="button" style="display:block;width:100%;margin-top:16px;padding:14px;border:1px solid #f59e0b;border-radius:12px">I've submitted — Verify &amp; Claim</button>
+<button id="feedbackContinue" type="button" style="display:block;width:100%;margin-top:16px;padding:14px;border:1px solid #f59e0b;border-radius:12px">Continue to Certificate</button>
 <p id="feedbackStatus" role="status" style="margin:12px 0;color:#fde68a"></p><button type="button" id="feedbackBack" style="padding:8px;text-decoration:underline">Back to details</button></dialog></body>
 </html>

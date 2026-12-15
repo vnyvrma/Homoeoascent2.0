@@ -944,6 +944,7 @@
     //    JJHMC logo, SGGU logo, HOMOEOASCENT 2.0 watermark, and signatures.
     // ------------------------------------------------------------------------
     function renderCertificateCanvas() {
+      if(state.recovered) return;
       const canvas = document.getElementById("certificateCanvas");
       if (!canvas) return;
       const ctx = canvas.getContext("2d");
@@ -1132,6 +1133,7 @@
         if (err instanceof TypeError) throw new Error('Cannot reach Apps Script. Check internet, deployment access (Anyone), and try again.');
         throw err;
       } finally { clearTimeout(timer); }
+      if(result.status === 'existing') return result;
       if(result.status !== 'ok') throw new Error(result.message || 'Claim failed.');
       return result;
     }
@@ -1289,13 +1291,37 @@
       }
     }
 
+    async function recoveryRequest(action, code) {
+      const response=await fetch(DRIVE_CONFIG.webAppUrl,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action,email:state.email.trim().toLowerCase(),code})});
+      if(!response.ok) throw new Error('Certificate service unavailable.');
+      const result=await response.json();if(result.status==='error')throw new Error(result.message);return result;
+    }
+    async function recoverExisting() {
+      const result=await recoveryRequest('sendCode');if(result.status!=='sent')throw new Error('Recovery backend needs updating.');
+      const code=window.prompt('A recovery code was sent to your registered email. Enter the six-digit code:');
+      if(code===null) return;
+      const data=await recoveryRequest('recover',code.trim());if(data.status!=='recovered')throw new Error('Recovery failed.');
+      const bytes=Uint8Array.from(atob(data.pdfBase64),c=>c.charCodeAt(0));
+      const lib=await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.mjs');
+      lib.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.mjs';
+      const doc=await lib.getDocument({data:bytes.slice()}).promise;
+      const page=await doc.getPage(1), canvas=document.getElementById('certificateCanvas');
+      const viewport=page.getViewport({scale:canvas.width/page.getViewport({scale:1}).width});
+      canvas.height=Math.ceil(viewport.height);await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
+      state.fullName=data.fullName;state.category=data.category;state.certificateId=data.certificateId;state.recovered=true;
+      const png=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+      downloadFiles={pdf:URL.createObjectURL(new Blob([bytes],{type:'application/pdf'})),png:URL.createObjectURL(png)};
+      completeLockInTransition();showToast('Original certificate recovered.');
+    }
     async function triggerLockItInFlow(feedbackConfirmed = false) {
       if(claimBusy || state.isLockedIn) return;
       const msg = document.getElementById('formValidationMsg');
       const btn = document.getElementById('lockItInBtn');
       state.fullName = document.getElementById('fullNameInput').value; state.email = document.getElementById('emailInput').value;
       const name = state.fullName.trim(), email = state.email.trim();
-      if(!name || name.length>100 || email.length>254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {msg.textContent='Enter a valid name and email address.';msg.classList.remove('hidden');return;}
+      if(email.length>254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){msg.textContent='Enter a valid email address.';msg.classList.remove('hidden');return;}
+      if(!feedbackConfirmed){claimBusy=true;btn.disabled=true;msg.textContent='Checking existing certificate…';msg.classList.remove('hidden');try{const result=await recoveryRequest('lookup');if(result.status==='existing'){await recoverExisting();return;}if(result.status!=='new')throw new Error('Update the certificate backend first.');}catch(err){msg.textContent=err.message;return;}finally{claimBusy=false;btn.disabled=false;}}
+      if(!name || name.length>100){msg.textContent='Enter your name for a new certificate.';msg.classList.remove('hidden');return;}
       if(feedbackConfirmed !== true) {
         document.getElementById('feedbackEmail').textContent = 'Your claim email: ' + email;
         document.getElementById('feedbackStatus').textContent = '';
@@ -1305,7 +1331,7 @@
       const panel=document.getElementById('step1Container');panel.querySelectorAll('input, button').forEach(el => el.disabled=true);
       const old=btn.innerHTML;btn.textContent='Saving certificate… Please wait';
       await new Promise(resolve => setTimeout(resolve, 50));
-      try {const result=await uploadCertificatePdfToDrive();state.certificateId=result.certificateId;completeLockInTransition();try {prepareDownloads();} catch(e) {document.getElementById('downloadHelp').textContent='Download preparation failed: '+e.message;}showToast('Certificate saved successfully.');}
+      try {const result=await uploadCertificatePdfToDrive();if(result.status==='existing'){await recoverExisting();return;}state.certificateId=result.certificateId;completeLockInTransition();try {prepareDownloads();} catch(e) {document.getElementById('downloadHelp').textContent='Download preparation failed: '+e.message;}showToast('Certificate saved successfully.');}
       catch(err){msg.textContent=err.message || 'Connection failed. Please retry without changing details.';msg.classList.remove('hidden');}
       finally{claimBusy=false;panel.querySelectorAll('input, button').forEach(el => el.disabled=false);btn.disabled=false;btn.innerHTML=old;}
     }
@@ -1371,7 +1397,7 @@
       function updateLockButtonState() {
         const hasName = state.fullName.trim().length > 0;
         const hasEmail = state.email.trim().includes("@");
-        if (hasName && hasEmail) {
+        if (hasEmail) {
           lockBtn.className = "w-full py-4 rounded-2xl font-extrabold text-sm sm:text-base btn-primary-3d";
         } else {
           lockBtn.className = "w-full py-4 rounded-2xl font-extrabold text-sm sm:text-base btn-lock-muted";
